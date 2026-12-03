@@ -2,8 +2,10 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,11 +15,129 @@ import (
 	"time"
 
 	"github.com/baldaworks/svod/internal/embeddings"
+	"github.com/baldaworks/svod/internal/index"
 	"github.com/baldaworks/svod/internal/source"
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 )
+
+func TestSyncRebuildsLegacyProjectionAtSameRevision(t *testing.T) {
+	dir, commit := fixture(t)
+	revision := commit("vehicle transport")
+	var mode atomic.Int32
+	requestStarted := make(chan struct{}, 1)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch mode.Load() {
+		case 1:
+			http.Error(w, "offline", http.StatusServiceUnavailable)
+		case 2:
+			if _, err := io.Copy(io.Discard, r.Body); err != nil {
+				return
+			}
+			requestStarted <- struct{}{}
+			<-r.Context().Done()
+		default:
+			fmt.Fprint(w, `{"data":[{"index":0,"embedding":[1,0]}]}`)
+		}
+	}))
+	defer api.Close()
+	s, err := New(Config{
+		StateDir:   t.TempDir(),
+		Embeddings: embeddings.Config{Endpoint: api.URL, Model: "fixture", Dimensions: 2},
+		Sources:    []source.Config{{ID: "manual", Remote: dir}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	sc := s.scopes["manual"]
+	if err := os.MkdirAll(sc.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(sc.dir, "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	initialSchema, err := os.ReadFile("../index/migrations/00001_initial.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, string(initialSchema)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO publication VALUES (1,?,?,?)`, sc.key, revision, s.embed.Space()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO pages VALUES ('a.md', 'a.md', 'previous markdown');
+		INSERT INTO lexical VALUES ('a.md', 'a.md', '', '', 'vehicle transport');
+		INSERT INTO vectors VALUES ('a.md', 0, 'previous evidence', X'0000803f00000000');
+	`); err != nil {
+		t.Fatal(err)
+	}
+
+	assertLegacy := func() {
+		t.Helper()
+		v, err := sc.store.Current(ctx)
+		if err != nil || v.Format != 0 || v.Revision != revision {
+			t.Fatalf("legacy publication = %+v, %v", v, err)
+		}
+		markdown, rev, err := sc.store.Page(ctx, sc.key, "a.md")
+		if err != nil || rev != revision || markdown != "previous markdown" {
+			t.Fatalf("legacy page = %q, %q, %v", markdown, rev, err)
+		}
+		c, err := sc.store.Search(ctx, sc.key, s.embed.Space(), "vehicle", [][]float32{{1, 0}}, 2)
+		if err != nil || len(c.Lexical) != 1 || len(c.Semantic) != 1 || c.Semantic[0].Snippet != "previous evidence" {
+			t.Fatalf("legacy search = %+v, %v", c, err)
+		}
+	}
+
+	mode.Store(1)
+	if _, err := s.Sync(ctx, "manual"); err == nil {
+		t.Fatal("upgrade succeeded while embeddings were offline")
+	}
+	assertLegacy()
+
+	mode.Store(2)
+	syncCtx, stopSync := context.WithCancel(ctx)
+	defer stopSync()
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.Sync(syncCtx, "manual")
+		done <- err
+	}()
+	select {
+	case <-requestStarted:
+	case <-ctx.Done():
+		t.Fatal("upgrade did not reach embedding provider")
+	}
+	stopSync()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled upgrade returned %v", err)
+	}
+	assertLegacy()
+
+	mode.Store(0)
+	result, err := s.Sync(ctx, "manual")
+	if err != nil || !result.Changed || result.Revision != revision {
+		t.Fatalf("upgrade at same commit = %+v, %v", result, err)
+	}
+	v, err := sc.store.Current(ctx)
+	if err != nil || v.Format != index.CurrentProjectionFormat {
+		t.Fatalf("new publication = %+v, %v", v, err)
+	}
+	c, err := sc.store.Search(ctx, sc.key, s.embed.Space(), "vehicle", [][]float32{{1, 0}}, 2)
+	if err != nil || len(c.Lexical) != 1 || len(c.Semantic) != 1 || c.Semantic[0].Snippet == "previous evidence" {
+		t.Fatalf("new search = %+v, %v", c, err)
+	}
+	result, err = s.Sync(ctx, "manual")
+	if err != nil || result.Changed {
+		t.Fatalf("repeat upgrade = %+v, %v", result, err)
+	}
+}
 
 func TestSyncSerializesAcrossServices(t *testing.T) {
 	dir, commit := fixture(t)

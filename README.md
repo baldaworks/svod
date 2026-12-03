@@ -63,12 +63,17 @@ Until the first successful sync, tools report that the scope is unready.
 
 A new Git revision rebuilds the lexical and semantic indexes for its scope. Svod publishes both indexes and the pages together. If an update fails, the last successful snapshot remains available for reading. Search requires a successful query embedding and reports provider errors. Source scopes isolate retrieval by ID. The local MCP process grants its client access to all sources in its configuration.
 
-Svod applies embedded Goose migrations to each configured SQLite index before serving and to the selected index before `svod sync <source>`. The initial migration records existing indexes in place and preserves their published pages and search data. Migration failures stop the command before it serves requests or fetches Git for that source.
+The search projection follows Knowl's lexical tokenization and Markdown passage preparation. SQLite scores cosine similarity using bundled `sqlite-vec`, picks the best passage per page, and returns bounded candidates for reciprocal-rank fusion. The binary supports `CGO_ENABLED=0` with the vector extension built in.
+
+Svod applies embedded Goose migrations to each configured SQLite index before serving and to the selected index before `svod sync <source>`. Migration failures stop the command before it serves requests or fetches Git for that source.
+
+After upgrading, keep the existing `state_dir`. The next sync rebuilds the search projection from Git even when the commit is unchanged. The old publication remains available until a new snapshot commits, and a failed sync can be retried. To roll back the binary after a schema upgrade, restore its matching pre-upgrade state directory or give the old binary a separate state directory so it can rebuild from Git.
 
 ## Verify
 
 ```bash
 go test -race ./...
+CGO_ENABLED=0 go test -count=1 ./cmd/svod -run '^TestReleaseWithGitAndMCP$'
 git diff --check
 ```
 

@@ -11,6 +11,7 @@ import (
 // Page is an OKF document and its searchable fields at a pinned revision.
 type Page struct {
 	Path        string
+	Type        string
 	Title       string
 	Description string
 	Tags        []string
@@ -54,7 +55,7 @@ func parsePage(name string, raw []byte) (Page, bool) {
 				}
 			}
 			return Page{
-				Path: name, Title: title, Description: yamlText(attrs.Description),
+				Path: name, Type: strings.TrimSpace(yamlText(attrs.Type)), Title: title, Description: yamlText(attrs.Description),
 				Tags: tags, Body: string(tail), Markdown: string(raw),
 			}, true
 		}

@@ -69,7 +69,7 @@ func TestMCPReadsThePublishedScope(t *testing.T) {
 	var hits searchOutput
 	bytes, err := json.Marshal(got.StructuredContent)
 	if err != nil || json.Unmarshal(bytes, &hits) != nil || got.IsError ||
-		hits.Revision != revision || len(hits.Results) != 1 || hits.Results[0].Snippet != "cars" {
+		hits.Revision != revision || len(hits.Results) != 1 || hits.Results[0].Snippet != "a.md\n\ncars" {
 		t.Fatalf("semantic search failed: %+v, %v", got, err)
 	}
 	offline.Store(true)

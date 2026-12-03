@@ -14,6 +14,9 @@ import (
 	"net/url"
 	"os"
 	"time"
+
+	"github.com/baldaworks/svod/internal/index/lexical"
+	"github.com/baldaworks/svod/internal/index/semantic"
 )
 
 const (
@@ -72,18 +75,24 @@ func New(cfg Config) (*Client, error) {
 // Space identifies the endpoint, model and preprocessing of the vectors.
 func (c *Client) Space() string { return c.space }
 
+// PassagePrefix returns the prefix included in each passage's model input.
+func (c *Client) PassagePrefix() string { return c.cfg.PassagePrefix }
+
 // Passages returns normalized vectors for the given index passages.
 func (c *Client) Passages(ctx context.Context, passages []string) ([][]float32, error) {
 	return c.embed(ctx, passages, c.cfg.PassagePrefix)
 }
 
-// Query returns a normalized vector for one search query.
-func (c *Client) Query(ctx context.Context, query string) ([]float32, error) {
-	vectors, err := c.embed(ctx, []string{query}, c.cfg.QueryPrefix)
+// Query returns a normalized vector for each bounded window of a search query.
+func (c *Client) Query(ctx context.Context, query string) ([][]float32, error) {
+	if _, err := lexical.Normalize(query); err != nil {
+		return nil, err
+	}
+	inputs, err := semantic.PrepareQuery(ctx, query, c.cfg.QueryPrefix)
 	if err != nil {
 		return nil, err
 	}
-	return vectors[0], nil
+	return c.embed(ctx, inputs, "")
 }
 
 func (c *Client) embed(ctx context.Context, texts []string, prefix string) ([][]float32, error) {
