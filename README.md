@@ -37,12 +37,24 @@ A source accepts an HTTPS or SSH repository URL or a local Git repository path. 
 
 ```bash
 ./svod sync handbook
-./svod serve
+./svod serve stdio
+./svod serve http
 ```
 
-`svod sync <source>` synchronizes one source immediately. It prints the published commit and whether it changed. `svod serve` starts synchronization for all sources and retries them on the configured interval. Both commands use the same state directory and coordinate overlapping updates.
+`svod sync <source>` synchronizes one source immediately. It prints the published commit and whether it changed. Both serving modes start synchronization for all sources and retry on the configured interval. The commands share the state directory and coordinate overlapping updates.
 
-Configure the MCP client to run `svod serve` over stdio. For example, use the absolute path to the binary and pass `SVOD_CONFIG` in the client's environment. Until the first successful sync, tools report that the scope is unready.
+For stdio, configure the MCP client to run `svod serve stdio` with the absolute path to the binary and pass `SVOD_CONFIG` in its environment. The legacy `svod serve` command also selects stdio.
+
+For Streamable HTTP, run `svod serve http` and configure the MCP client with `http://127.0.0.1:8090/mcp`. To change the listen address, set `mcp.listen_addr` in `svod.yaml`:
+
+```yaml
+mcp:
+  listen_addr: "127.0.0.1:9090"
+```
+
+The HTTP endpoint has no built-in authentication and grants clients access to every configured source. Use a trusted interface or an authenticating reverse proxy if you expose it beyond loopback.
+
+Until the first successful sync, tools report that the scope is unready.
 
 | MCP tool | Arguments | Result |
 | --- | --- | --- |
@@ -58,4 +70,4 @@ go test -race ./...
 git diff --check
 ```
 
-The release test builds the binary and exercises Git synchronization and MCP over stdio using local Git repositories and a test embedding API.
+The release test builds the binary and exercises Git synchronization and both MCP transports using local Git repositories and a test embedding API.
