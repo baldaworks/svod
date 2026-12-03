@@ -30,6 +30,7 @@ type vectorPassage struct {
 }
 
 // Rebuild prepares complete lexical and semantic data before publishing it.
+// The index must have been migrated before rebuilding.
 func (s Store) Rebuild(ctx context.Context, v Version, pages []source.Page, embed Embedder) error {
 	if v.Source == "" || v.Revision == "" || v.Model == "" || embed == nil {
 		return errors.New("index publication requires a source, revision and embedder")

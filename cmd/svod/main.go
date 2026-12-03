@@ -73,6 +73,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 		return json.NewEncoder(stdout).Encode(result)
 	}
+	if err := svc.Migrate(ctx); err != nil {
+		return err
+	}
 	server := svc.MCPServer()
 	if transport == "stdio" {
 		return serve(ctx, svc, func(ctx context.Context) error {

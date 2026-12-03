@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -90,6 +92,44 @@ type SyncResult struct {
 	Changed  bool   `json:"changed"`
 }
 
+// Migrate prepares every configured index before the server starts.
+func (s *Service) Migrate(ctx context.Context) error {
+	for _, id := range slices.Sorted(maps.Keys(s.scopes)) {
+		if err := s.migrateScope(ctx, s.scopes[id]); err != nil {
+			return fmt.Errorf("migrate source %q: %w", id, err)
+		}
+	}
+	return nil
+}
+
+func (s *Service) migrateScope(ctx context.Context, sc scope) error {
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+	lock, err := sc.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	return sc.store.Migrate(ctx)
+}
+
+func (sc scope) lock(ctx context.Context) (*flock.Flock, error) {
+	if err := os.MkdirAll(sc.dir, 0o700); err != nil {
+		return nil, err
+	}
+	lock := flock.New(filepath.Join(sc.dir, "sync.lock"))
+	locked, err := lock.TryLockContext(ctx, 100*time.Millisecond)
+	if err != nil {
+		lock.Close()
+		return nil, fmt.Errorf("wait for source lock: %w", err)
+	}
+	if !locked {
+		lock.Close()
+		return nil, errors.New("could not acquire source lock")
+	}
+	return lock, nil
+}
+
 // Sync updates the search snapshot of one configured source.
 func (s *Service) Sync(ctx context.Context, id string) (SyncResult, error) {
 	sc, ok := s.scopes[id]
@@ -99,17 +139,13 @@ func (s *Service) Sync(ctx context.Context, id string) (SyncResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 
-	if err := os.MkdirAll(sc.dir, 0o700); err != nil {
+	lock, err := sc.lock(ctx)
+	if err != nil {
 		return SyncResult{}, err
 	}
-	lock := flock.New(filepath.Join(sc.dir, "sync.lock"))
 	defer lock.Close()
-	locked, err := lock.TryLockContext(ctx, 100*time.Millisecond)
-	if err != nil {
-		return SyncResult{}, fmt.Errorf("wait for source lock: %w", err)
-	}
-	if !locked {
-		return SyncResult{}, errors.New("could not acquire source lock")
+	if err := sc.store.Migrate(ctx); err != nil {
+		return SyncResult{}, fmt.Errorf("migrate source %q: %w", id, err)
 	}
 	snap, err := source.Fetch(ctx, sc.cfg, filepath.Join(sc.dir, "git-"+sc.key))
 	if err != nil {
