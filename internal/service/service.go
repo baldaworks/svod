@@ -128,7 +128,7 @@ func (s *Service) Sync(ctx context.Context, id string) (SyncResult, error) {
 	if err != nil {
 		return SyncResult{}, err
 	}
-	if err := sc.store.Rebuild(ctx, v, pages, s.embed); err != nil {
+	if err := sc.store.Rebuild(ctx, v, pages, s.embed, s.embed.PassageRunes()); err != nil {
 		return SyncResult{}, err
 	}
 	return result, nil

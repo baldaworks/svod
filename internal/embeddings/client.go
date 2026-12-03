@@ -23,6 +23,7 @@ const (
 
 // Config identifies a compatible embedding endpoint and model space.
 type Config struct {
+	PassageRunes  int    `yaml:"passage_runes"`
 	Endpoint      string `yaml:"endpoint"`
 	Model         string `yaml:"model"`
 	Revision      string `yaml:"revision"`
@@ -50,6 +51,12 @@ func New(cfg Config) (*Client, error) {
 	if cfg.Model == "" || cfg.Dimensions < 1 || cfg.Dimensions > maxDimensions {
 		return nil, fmt.Errorf("embeddings require a model and dimensions between 1 and %d", maxDimensions)
 	}
+	if cfg.PassageRunes == 0 {
+		cfg.PassageRunes = 1200
+	}
+	if cfg.PassageRunes < 1 || cfg.PassageRunes > 1200 {
+		return nil, errors.New("passage_runes must be between 1 and 1200")
+	}
 	var token string
 	if cfg.APIKeyEnv != "" {
 		token = os.Getenv(cfg.APIKeyEnv)
@@ -57,7 +64,11 @@ func New(cfg Config) (*Client, error) {
 			return nil, errors.New("the embedding API key environment variable is empty")
 		}
 	}
-	identity, err := json.Marshal([]any{cfg.Endpoint, cfg.Model, cfg.Revision, cfg.Dimensions, cfg.QueryPrefix, cfg.PassagePrefix})
+	settings := []any{cfg.Endpoint, cfg.Model, cfg.Revision, cfg.Dimensions, cfg.QueryPrefix, cfg.PassagePrefix}
+	if cfg.PassageRunes != 1200 {
+		settings = append(settings, cfg.PassageRunes)
+	}
+	identity, err := json.Marshal(settings)
 	if err != nil {
 		return nil, err
 	}
@@ -68,6 +79,9 @@ func New(cfg Config) (*Client, error) {
 		}},
 	}, nil
 }
+
+// PassageRunes bounds the body of each indexed passage.
+func (c *Client) PassageRunes() int { return c.cfg.PassageRunes }
 
 // Space identifies the endpoint, model and preprocessing of the vectors.
 func (c *Client) Space() string { return c.space }

@@ -11,11 +11,7 @@ import (
 	"github.com/baldaworks/svod/internal/source"
 )
 
-const (
-	batchSize    = 16
-	passageRunes = 1200
-	passageStep  = 1080
-)
+const batchSize = 16
 
 // Embedder embeds document passages in a single compatible model space.
 type Embedder interface {
@@ -30,10 +26,11 @@ type vectorPassage struct {
 }
 
 // Rebuild prepares complete lexical and semantic data before publishing it.
-func (s Store) Rebuild(ctx context.Context, v Version, pages []source.Page, embed Embedder) error {
-	if v.Source == "" || v.Revision == "" || v.Model == "" || embed == nil {
+func (s Store) Rebuild(ctx context.Context, v Version, pages []source.Page, embed Embedder, passageRunes int) error {
+	if v.Source == "" || v.Revision == "" || v.Model == "" || embed == nil || passageRunes < 1 {
 		return errors.New("index publication requires a source, revision and embedder")
 	}
+	passageStep := passageRunes - passageRunes/10
 	var passages []vectorPassage
 	for _, p := range pages {
 		if err := ctx.Err(); err != nil {
@@ -50,7 +47,7 @@ func (s Store) Rebuild(ctx context.Context, v Version, pages []source.Page, embe
 	}
 	prefix := make(map[string]string, len(pages))
 	for _, p := range pages {
-		prefix[p.Path] = runePrefix(strings.Join([]string{p.Title, p.Description, strings.Join(p.Tags, " ")}, "\n"), 300)
+		prefix[p.Path] = runePrefix(strings.Join([]string{p.Title, p.Description, strings.Join(p.Tags, " ")}, "\n"), min(300, passageRunes/4))
 	}
 	dimensions := 0
 	for first := 0; first < len(passages); first += batchSize {
