@@ -41,7 +41,7 @@ func TestEmbeddingProtocol(t *testing.T) {
 		t.Fatalf("Passages() = %v, %v", got, err)
 	}
 	query, err := client.Query(ctx, "a")
-	if err != nil || len(query) != 2 || query[1] != 1 {
+	if err != nil || len(query) != 1 || len(query[0]) != 2 || query[0][1] != 1 {
 		t.Fatalf("Query() = %v, %v", query, err)
 	}
 	for _, text := range []string{"invalid", "offline"} {

@@ -11,6 +11,8 @@ import (
 
 type testEmbedder struct{ err error }
 
+func (testEmbedder) PassagePrefix() string { return "" }
+
 func (e testEmbedder) Passages(_ context.Context, input []string) ([][]float32, error) {
 	if e.err != nil {
 		return nil, e.err
@@ -45,18 +47,18 @@ func TestSnapshotPublication(t *testing.T) {
 	if err := store.Rebuild(ctx, first, pages, testEmbedder{}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := store.Search(ctx, "one", "model", "transport \" OR (", []float32{1, 0}, 5)
+	got, err := store.Search(ctx, "one", "model", "transport \" OR (", [][]float32{{1, 0}}, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got.Revision != "old" || len(got.Lexical) != 1 || got.Lexical[0].Path != "one.md" ||
-		len(got.Semantic) != 1 || got.Semantic[0].Path != "two.md" {
+		len(got.Semantic) != 2 || got.Semantic[0].Path != "two.md" {
 		t.Fatalf("unexpected search: %+v", got)
 	}
-	if _, err := store.Search(ctx, "another", "model", "transport", []float32{1, 0}, 5); !errors.Is(err, ErrNotReady) {
+	if _, err := store.Search(ctx, "another", "model", "transport", [][]float32{{1, 0}}, 5); !errors.Is(err, ErrNotReady) {
 		t.Fatalf("cross-source search error: %v", err)
 	}
-	if _, err := store.Search(ctx, "one", "new-model", "transport", []float32{1, 0}, 5); !errors.Is(err, ErrNotReady) {
+	if _, err := store.Search(ctx, "one", "new-model", "transport", [][]float32{{1, 0}}, 5); !errors.Is(err, ErrNotReady) {
 		t.Fatalf("cross-model search error: %v", err)
 	}
 
@@ -73,8 +75,8 @@ func TestSnapshotPublication(t *testing.T) {
 	if err != nil || rev != "old" || markdown != "old page" {
 		t.Fatalf("previous publication was changed: %q %q %v", markdown, rev, err)
 	}
-	got, err = store.Search(ctx, "one", "model", "transport", []float32{1, 0}, 5)
-	if err != nil || got.Revision != "old" || len(got.Lexical) != 1 || len(got.Semantic) != 1 {
+	got, err = store.Search(ctx, "one", "model", "transport", [][]float32{{1, 0}}, 5)
+	if err != nil || got.Revision != "old" || len(got.Lexical) != 1 || len(got.Semantic) != 2 {
 		t.Fatalf("failed to retain both old indexes: %+v %v", got, err)
 	}
 	if err := store.Rebuild(ctx, next, []source.Page{changed}, testEmbedder{}); err != nil {
@@ -83,7 +85,7 @@ func TestSnapshotPublication(t *testing.T) {
 	if _, _, err := store.Page(ctx, "one", "two.md"); !errors.Is(err, ErrPageNotFound) {
 		t.Fatalf("deleted page is still present or returned the wrong error: %v", err)
 	}
-	got, err = store.Search(ctx, "one", "model", "vehicle", []float32{1, 0}, 5)
+	got, err = store.Search(ctx, "one", "model", "vehicle", [][]float32{{1, 0}}, 5)
 	if err != nil || got.Revision != "new" || len(got.Lexical) != 1 || len(got.Semantic) != 1 ||
 		got.Lexical[0].Path != "one.md" || got.Semantic[0].Path != "one.md" {
 		t.Fatalf("failed to publish both new indexes: %+v %v", got, err)

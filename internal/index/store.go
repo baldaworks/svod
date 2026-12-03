@@ -11,8 +11,10 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/baldaworks/svod/internal/index/lexical"
 	"github.com/baldaworks/svod/internal/source"
-	_ "modernc.org/sqlite" // register the SQLite driver
+	_ "modernc.org/sqlite"     // register the SQLite driver
+	_ "modernc.org/sqlite/vec" // register sqlite-vec on every connection
 )
 
 // ErrNotReady indicates that the scope has no compatible published snapshot.
@@ -26,7 +28,11 @@ type Version struct {
 	Source   string
 	Revision string
 	Model    string
+	Format   int
 }
+
+// CurrentProjectionFormat identifies the Knowl search projection.
+const CurrentProjectionFormat = 1
 
 // Store manages one scope's local search database.
 type Store struct {
@@ -49,11 +55,14 @@ func (s Store) Current(ctx context.Context) (Version, error) {
 
 func version(row *sql.Row) (Version, error) {
 	var v Version
-	if err := row.Scan(&v.Source, &v.Revision, &v.Model); err != nil {
+	if err := row.Scan(&v.Source, &v.Revision, &v.Model, &v.Format); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Version{}, ErrNotReady
 		}
 		return Version{}, fmt.Errorf("read index publication: %w", err)
+	}
+	if v.Format != 0 && v.Format != CurrentProjectionFormat {
+		return Version{}, fmt.Errorf("unsupported index projection format %d", v.Format)
 	}
 	return v, nil
 }
@@ -111,7 +120,7 @@ func readVersion(ctx context.Context, tx *sql.Tx) (Version, error) {
 	if !exists {
 		return Version{}, ErrNotReady
 	}
-	return version(tx.QueryRowContext(ctx, "SELECT source, revision, model FROM publication WHERE singleton = 1"))
+	return version(tx.QueryRowContext(ctx, "SELECT source, revision, model, projection_format FROM publication WHERE singleton = 1"))
 }
 
 // Page reads original OKF Markdown and the corresponding Git revision.
@@ -133,6 +142,16 @@ func (s Store) Page(ctx context.Context, sourceKey, path string) (markdown, revi
 }
 
 func (s Store) publish(ctx context.Context, v Version, pages []source.Page, passages []vectorPassage) error {
+	indexed := make([]lexical.DocumentFields, len(pages))
+	for i, page := range pages {
+		fields, err := lexical.EncodeFields(ctx, lexical.DocumentFields{
+			Title: page.Title, Tags: strings.Join(page.Tags, "\n"), Description: page.Description, Body: page.Body,
+		})
+		if err != nil {
+			return fmt.Errorf("prepare lexical projection for %q: %w", page.Path, err)
+		}
+		indexed[i] = fields
+	}
 	db, err := s.open(true)
 	if err != nil {
 		return err
@@ -144,7 +163,7 @@ func (s Store) publish(ctx context.Context, v Version, pages []source.Page, pass
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, "DELETE FROM pages; DELETE FROM lexical; DELETE FROM vectors;"); err != nil {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM pages; DELETE FROM lexical; DELETE FROM lexical_knowl; DELETE FROM page_signals; DELETE FROM vectors;"); err != nil {
 		return fmt.Errorf("clear previous snapshot: %w", err)
 	}
 	pageStmt, err := tx.PrepareContext(ctx, "INSERT INTO pages(path,title,markdown) VALUES(?,?,?)")
@@ -152,23 +171,32 @@ func (s Store) publish(ctx context.Context, v Version, pages []source.Page, pass
 		return err
 	}
 	defer pageStmt.Close()
-	ftsStmt, err := tx.PrepareContext(ctx, "INSERT INTO lexical(path,title,description,tags,body) VALUES(?,?,?,?,?)")
+	ftsStmt, err := tx.PrepareContext(ctx, "INSERT INTO lexical_knowl(path,title,description,tags,body) VALUES(?,?,?,?,?)")
 	if err != nil {
 		return err
 	}
 	defer ftsStmt.Close()
+	signalsStmt, err := tx.PrepareContext(ctx, "INSERT INTO page_signals(path,tags,description,body) VALUES(?,?,?,?)")
+	if err != nil {
+		return err
+	}
+	defer signalsStmt.Close()
 	vectorStmt, err := tx.PrepareContext(ctx, "INSERT INTO vectors(path,ordinal,passage,embedding) VALUES(?,?,?,?)")
 	if err != nil {
 		return err
 	}
 	defer vectorStmt.Close()
 
-	for _, p := range pages {
+	for i, p := range pages {
 		if _, err := pageStmt.ExecContext(ctx, p.Path, p.Title, p.Markdown); err != nil {
 			return fmt.Errorf("store page %q: %w", p.Path, err)
 		}
-		if _, err := ftsStmt.ExecContext(ctx, p.Path, p.Title, p.Description, strings.Join(p.Tags, " "), p.Body); err != nil {
+		fields := indexed[i]
+		if _, err := ftsStmt.ExecContext(ctx, p.Path, fields.Title, fields.Description, fields.Tags, fields.Body); err != nil {
 			return fmt.Errorf("index page %q: %w", p.Path, err)
+		}
+		if _, err := signalsStmt.ExecContext(ctx, p.Path, strings.Join(p.Tags, "\n"), p.Description, p.Body); err != nil {
+			return fmt.Errorf("store search signals for page %q: %w", p.Path, err)
 		}
 	}
 	for _, p := range passages {
@@ -176,9 +204,10 @@ func (s Store) publish(ctx context.Context, v Version, pages []source.Page, pass
 			return fmt.Errorf("store vector for page %q: %w", p.path, err)
 		}
 	}
-	const upsert = `INSERT INTO publication(singleton,source,revision,model) VALUES(1,?,?,?)
-		ON CONFLICT(singleton) DO UPDATE SET source=excluded.source,revision=excluded.revision,model=excluded.model`
-	if _, err := tx.ExecContext(ctx, upsert, v.Source, v.Revision, v.Model); err != nil {
+	const upsert = `INSERT INTO publication(singleton,source,revision,model,projection_format) VALUES(1,?,?,?,?)
+		ON CONFLICT(singleton) DO UPDATE SET source=excluded.source,revision=excluded.revision,
+		model=excluded.model,projection_format=excluded.projection_format`
+	if _, err := tx.ExecContext(ctx, upsert, v.Source, v.Revision, v.Model, CurrentProjectionFormat); err != nil {
 		return fmt.Errorf("set index publication: %w", err)
 	}
 	if err := tx.Commit(); err != nil {

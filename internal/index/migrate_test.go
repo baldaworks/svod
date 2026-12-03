@@ -4,8 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-
-	"github.com/baldaworks/svod/internal/source"
 )
 
 func TestMigrateLegacyIndex(t *testing.T) {
@@ -34,8 +32,12 @@ CREATE TABLE vectors (
 		t.Fatal(err)
 	}
 	v := Version{Source: "handbook", Revision: "existing", Model: "model"}
-	pages := []source.Page{{Path: "guide.md", Title: "Guide", Body: "vehicle", Markdown: "original"}}
-	if err := store.Rebuild(ctx, v, pages, testEmbedder{}); err != nil {
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO publication VALUES (1, 'handbook', 'existing', 'model');
+		INSERT INTO pages VALUES ('guide.md', 'Guide', 'original');
+		INSERT INTO lexical VALUES ('guide.md', 'Guide', '', '', 'vehicle');
+		INSERT INTO vectors VALUES ('guide.md', 0, 'vehicle', X'0000803f00000000');
+	`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -53,12 +55,12 @@ CREATE TABLE vectors (
 	if err != nil || markdown != "original" || rev != v.Revision {
 		t.Fatalf("page after migration = %q, %q, %v", markdown, rev, err)
 	}
-	got, err := store.Search(ctx, v.Source, v.Model, "vehicle", []float32{1, 0}, 5)
+	got, err := store.Search(ctx, v.Source, v.Model, "vehicle", [][]float32{{1, 0}}, 5)
 	if err != nil || len(got.Lexical) != 1 || len(got.Semantic) != 1 {
 		t.Fatalf("search after migration = %+v, %v", got, err)
 	}
 
-	if _, err := db.ExecContext(ctx, `INSERT INTO goose_db_version (version_id, is_applied) VALUES (2, 1)`); err != nil {
+	if _, err := db.ExecContext(ctx, `INSERT INTO goose_db_version (version_id, is_applied) VALUES (3, 1)`); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Migrate(ctx); err == nil || !strings.Contains(err.Error(), "migration history") {

@@ -151,7 +151,7 @@ func (s *Service) Sync(ctx context.Context, id string) (SyncResult, error) {
 	if err != nil {
 		return SyncResult{}, err
 	}
-	v := index.Version{Source: sc.key, Revision: snap.Revision(), Model: s.embed.Space()}
+	v := index.Version{Source: sc.key, Revision: snap.Revision(), Model: s.embed.Space(), Format: index.CurrentProjectionFormat}
 	current, err := sc.store.Current(ctx)
 	if err != nil && !errors.Is(err, index.ErrNotReady) {
 		return SyncResult{}, err

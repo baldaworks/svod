@@ -8,24 +8,23 @@ import (
 	"math"
 	"strings"
 
+	"github.com/baldaworks/svod/internal/index/semantic"
 	"github.com/baldaworks/svod/internal/source"
 )
 
-const (
-	batchSize    = 16
-	passageRunes = 1200
-	passageStep  = 1080
-)
+const batchSize = 16
 
 // Embedder embeds document passages in a single compatible model space.
 type Embedder interface {
 	Passages(context.Context, []string) ([][]float32, error)
+	PassagePrefix() string
 }
 
 type vectorPassage struct {
 	path    string
 	ordinal int
 	text    string
+	input   string
 	data    []byte
 }
 
@@ -37,28 +36,29 @@ func (s Store) Rebuild(ctx context.Context, v Version, pages []source.Page, embe
 	}
 	var passages []vectorPassage
 	for _, p := range pages {
-		if err := ctx.Err(); err != nil {
+		prefix := embed.PassagePrefix()
+		prepared, err := semantic.PreparePage(ctx, semantic.Page{
+			Title: p.Title, Type: p.Type, Tags: p.Tags, Description: p.Description, Body: p.Body, Prefix: prefix,
+		})
+		if err != nil {
 			return err
 		}
-		body := []rune(strings.TrimSpace(p.Body))
-		for from, ordinal := 0, 0; ; from, ordinal = from+passageStep, ordinal+1 {
-			to := min(from+passageRunes, len(body))
-			passages = append(passages, vectorPassage{path: p.Path, ordinal: ordinal, text: string(body[from:to])})
-			if to == len(body) {
-				break
-			}
+		if len(passages)+len(prepared.Inputs) > semantic.MaxChunks {
+			return semantic.ErrProjectionCapacity
+		}
+		for i, input := range prepared.Inputs {
+			passages = append(passages, vectorPassage{
+				path: p.Path, ordinal: i, text: prepared.Evidence[i], input: strings.TrimPrefix(input, prefix),
+			})
 		}
 	}
-	prefix := make(map[string]string, len(pages))
-	for _, p := range pages {
-		prefix[p.Path] = runePrefix(strings.Join([]string{p.Title, p.Description, strings.Join(p.Tags, " ")}, "\n"), 300)
-	}
 	dimensions := 0
+	vectorBytes := 0
 	for first := 0; first < len(passages); first += batchSize {
 		batch := passages[first:min(first+batchSize, len(passages))]
 		input := make([]string, len(batch))
 		for i, p := range batch {
-			input[i] = prefix[p.path] + "\n" + p.text
+			input[i] = p.input
 		}
 		vectors, err := embed.Passages(ctx, input)
 		if err != nil {
@@ -78,6 +78,10 @@ func (s Store) Rebuild(ctx context.Context, v Version, pages []source.Page, embe
 			if err != nil {
 				return err
 			}
+			vectorBytes += len(batch[i].data)
+			if vectorBytes > 64<<20 {
+				return semantic.ErrProjectionCapacity
+			}
 		}
 	}
 	return s.publish(ctx, v, pages, passages)
@@ -89,13 +93,12 @@ func encodeVector(vector []float32) ([]byte, error) {
 		v := float64(x)
 		norm += v * v
 	}
-	if norm == 0 || math.IsNaN(norm) || math.IsInf(norm, 0) {
+	if math.IsNaN(norm) || math.Abs(norm-1) > 0.001 {
 		return nil, errors.New("invalid index embedding")
 	}
-	norm = math.Sqrt(norm)
 	data := make([]byte, 4*len(vector))
 	for i, x := range vector {
-		binary.LittleEndian.PutUint32(data[4*i:], math.Float32bits(float32(float64(x)/norm)))
+		binary.LittleEndian.PutUint32(data[4*i:], math.Float32bits(x))
 	}
 	return data, nil
 }

@@ -3,11 +3,8 @@ package index
 import (
 	"context"
 	"database/sql"
-	"encoding/binary"
 	"errors"
 	"fmt"
-	"math"
-	"sort"
 	"strings"
 	"unicode"
 )
@@ -27,8 +24,8 @@ type Candidates struct {
 }
 
 // Search reads the two search channels within one transactional snapshot.
-func (s Store) Search(ctx context.Context, sourceKey, model, query string, vector []float32, limit int) (Candidates, error) {
-	if limit < 1 || model == "" || len(vector) == 0 {
+func (s Store) Search(ctx context.Context, sourceKey, model, query string, vectors [][]float32, limit int) (Candidates, error) {
+	if limit < 1 || model == "" || len(vectors) == 0 {
 		return Candidates{}, errors.New("invalid index search")
 	}
 	db, tx, v, err := s.read(ctx, sourceKey, model)
@@ -37,18 +34,22 @@ func (s Store) Search(ctx context.Context, sourceKey, model, query string, vecto
 	}
 	defer db.Close()
 	defer tx.Rollback()
-	lexical, err := lexicalSearch(ctx, tx, query, limit)
+	rankLexical := knowlLexicalSearch
+	if v.Format == 0 {
+		rankLexical = legacyLexicalSearch
+	}
+	lexical, err := rankLexical(ctx, tx, query, limit)
 	if err != nil {
 		return Candidates{}, fmt.Errorf("lexical search: %w", err)
 	}
-	semantic, err := semanticSearch(ctx, tx, vector, limit)
+	semantic, err := semanticSearch(ctx, tx, vectors, limit, v.Format == 0)
 	if err != nil {
 		return Candidates{}, fmt.Errorf("semantic search: %w", err)
 	}
 	return Candidates{Revision: v.Revision, Lexical: lexical, Semantic: semantic}, nil
 }
 
-func lexicalSearch(ctx context.Context, tx *sql.Tx, query string, limit int) ([]Candidate, error) {
+func legacyLexicalSearch(ctx context.Context, tx *sql.Tx, query string, limit int) ([]Candidate, error) {
 	terms := strings.FieldsFunc(query, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.IsMark(r) })
 	if len(terms) == 0 {
 		return nil, nil
@@ -76,58 +77,68 @@ func lexicalSearch(ctx context.Context, tx *sql.Tx, query string, limit int) ([]
 	return matches, rows.Err()
 }
 
-type scored struct {
-	c     Candidate
-	score float64
-}
-
-func semanticSearch(ctx context.Context, tx *sql.Tx, query []float32, limit int) ([]Candidate, error) {
-	const stmt = `SELECT page.path, page.title, v.passage, v.embedding FROM vectors v
-		JOIN pages page ON page.path = v.path ORDER BY v.path, v.ordinal`
-	rows, err := tx.QueryContext(ctx, stmt)
+// semanticSearch adapts Knowl's native SQLite rankDensePagesTx to a single
+// source per database. The scalar validity check runs before selecting winners.
+func semanticSearch(ctx context.Context, tx *sql.Tx, queries [][]float32, limit int, legacy bool) ([]Candidate, error) {
+	if len(queries) == 0 || len(queries) > 4 {
+		return nil, errors.New("invalid number of query vectors")
+	}
+	values := make([]string, len(queries))
+	args := make([]any, 0, len(queries)+2)
+	for i, vector := range queries {
+		if len(vector) != len(queries[0]) {
+			return nil, errors.New("query embedding dimensions differ")
+		}
+		blob, err := encodeVector(vector)
+		if err != nil {
+			return nil, err
+		}
+		values[i] = "(?)"
+		args = append(args, blob)
+	}
+	args = append(args, legacy, limit)
+	rows, err := tx.QueryContext(ctx, `WITH queries(vector) AS (VALUES `+strings.Join(values, ",")+`),
+		scored AS MATERIALIZED (
+			SELECT v.path, v.ordinal, 1-vec_distance_cosine(v.embedding,q.vector) AS score
+			FROM vectors v CROSS JOIN queries q
+		), invalid AS (
+			SELECT EXISTS(SELECT 1 FROM scored WHERE score IS NULL OR abs(score)>1.7976931348623157e308) AS bad
+		), chunk_best AS (
+			SELECT path,ordinal,MAX(score) AS score FROM scored GROUP BY path,ordinal
+		), page_ordered AS (
+			SELECT path,ordinal,score,ROW_NUMBER() OVER (PARTITION BY path ORDER BY score DESC,ordinal ASC) AS winner
+			FROM chunk_best
+		), winners AS (
+			SELECT path,ordinal,score FROM page_ordered WHERE winner=1 AND (NOT ? OR score>0)
+			ORDER BY score DESC,path COLLATE BINARY ASC LIMIT ?
+		)
+		SELECT w.path,p.title,v.passage,i.bad FROM invalid i
+		LEFT JOIN winners w ON i.bad=0
+		LEFT JOIN vectors v ON v.path=w.path AND v.ordinal=w.ordinal
+		LEFT JOIN pages p ON p.path=w.path
+		ORDER BY w.score DESC,w.path COLLATE BINARY ASC`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	best := make(map[string]scored)
+
+	var matches []Candidate
 	for rows.Next() {
-		var c Candidate
-		var blob []byte
-		if err := rows.Scan(&c.Path, &c.Title, &c.Snippet, &blob); err != nil {
+		var path, title, snippet sql.NullString
+		var invalid bool
+		if err := rows.Scan(&path, &title, &snippet, &invalid); err != nil {
 			return nil, err
 		}
-		if len(blob) != 4*len(query) {
-			return nil, errors.New("stored and query embedding dimensions differ")
-		}
-		var score float64
-		for i, x := range query {
-			y := math.Float32frombits(binary.LittleEndian.Uint32(blob[4*i:]))
-			score += float64(x) * float64(y)
-		}
-		if math.IsNaN(score) || math.IsInf(score, 0) {
+		if invalid {
 			return nil, errors.New("invalid search similarity")
 		}
-		if old, exists := best[c.Path]; score > 0 && (!exists || score > old.score) {
-			c.Snippet = runePrefix(c.Snippet, 600)
-			best[c.Path] = scored{c: c, score: score}
+		if !path.Valid {
+			continue
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	ranked := make([]scored, 0, len(best))
-	for _, match := range best {
-		ranked = append(ranked, match)
-	}
-	sort.Slice(ranked, func(i, j int) bool {
-		if ranked[i].score != ranked[j].score {
-			return ranked[i].score > ranked[j].score
+		if !title.Valid || !snippet.Valid {
+			return nil, errors.New("missing indexed passage")
 		}
-		return ranked[i].c.Path < ranked[j].c.Path
-	})
-	matches := make([]Candidate, 0, min(limit, len(ranked)))
-	for _, match := range ranked[:min(limit, len(ranked))] {
-		matches = append(matches, match.c)
+		matches = append(matches, Candidate{Path: path.String, Title: title.String, Snippet: runePrefix(snippet.String, 600)})
 	}
-	return matches, nil
+	return matches, rows.Err()
 }

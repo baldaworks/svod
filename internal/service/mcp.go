@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -78,11 +77,16 @@ func (s *Service) search(ctx context.Context, _ *mcp.CallToolRequest, input sear
 	if err != nil {
 		return nil, out, err
 	}
-	candidates, err := sc.store.Search(ctx, sc.key, s.embed.Space(), query, vector, 4*limit)
+	candidates, err := sc.store.Search(ctx, sc.key, s.embed.Space(), query, vector, index.CandidateLimit(limit))
 	if err != nil {
 		return nil, out, toolIndexError(ctx, err)
 	}
-	return nil, searchOutput{Scope: input.Scope, Revision: candidates.Revision, Results: fuse(candidates, limit)}, nil
+	matches := index.Fuse(candidates, limit)
+	hits := make([]searchHit, 0, len(matches))
+	for _, match := range matches {
+		hits = append(hits, searchHit{Path: match.Path, Title: match.Title, Snippet: match.Snippet})
+	}
+	return nil, searchOutput{Scope: input.Scope, Revision: candidates.Revision, Results: hits}, nil
 }
 
 func (s *Service) readPage(ctx context.Context, _ *mcp.CallToolRequest, input readInput) (*mcp.CallToolResult, readOutput, error) {
@@ -111,39 +115,4 @@ func toolIndexError(ctx context.Context, err error) error {
 		slog.Error("could not read scope index", "error", err)
 		return errors.New("could not read scope index")
 	}
-}
-
-func fuse(c index.Candidates, limit int) []searchHit {
-	type ranked struct {
-		index.Candidate
-		score float64
-	}
-	byPath := make(map[string]ranked)
-	// Reciprocal rank fusion gives comparable weight to ranks from unrelated
-	// scoring scales. Prefer the semantic passage when both channels find a page.
-	for _, matches := range [][]index.Candidate{c.Lexical, c.Semantic} {
-		for i, match := range matches {
-			r := byPath[match.Path]
-			if r.Path == "" || match.Snippet != "" {
-				r.Candidate = match
-			}
-			r.score += 1 / float64(61+i)
-			byPath[match.Path] = r
-		}
-	}
-	ordered := make([]ranked, 0, len(byPath))
-	for _, r := range byPath {
-		ordered = append(ordered, r)
-	}
-	sort.Slice(ordered, func(i, j int) bool {
-		if ordered[i].score != ordered[j].score {
-			return ordered[i].score > ordered[j].score
-		}
-		return ordered[i].Path < ordered[j].Path
-	})
-	output := make([]searchHit, 0, min(limit, len(ordered)))
-	for _, r := range ordered[:min(limit, len(ordered))] {
-		output = append(output, searchHit{Path: r.Path, Title: r.Title, Snippet: r.Snippet})
-	}
-	return output
 }
