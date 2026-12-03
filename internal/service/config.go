@@ -19,8 +19,14 @@ type Config struct {
 	StateDir     string            `yaml:"state_dir"`
 	SyncInterval time.Duration     `yaml:"sync_interval"`
 	SyncTimeout  time.Duration     `yaml:"sync_timeout"`
+	MCP          MCPConfig         `yaml:"mcp"`
 	Embeddings   embeddings.Config `yaml:"embeddings"`
 	Sources      []source.Config   `yaml:"sources"`
+}
+
+// MCPConfig configures the Streamable HTTP listener.
+type MCPConfig struct {
+	ListenAddr string `yaml:"listen_addr"`
 }
 
 // LoadConfig reads a single YAML config file and resolves its local paths.

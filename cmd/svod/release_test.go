@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -69,6 +70,8 @@ func TestReleaseWithGitAndMCP(t *testing.T) {
 	config := filepath.Join(dir, "svod.yaml")
 	body := fmt.Sprintf(`
 sync_interval: 200ms
+mcp:
+  listen_addr: "127.0.0.1:0"
 embeddings:
   endpoint: %s
   model: fixture
@@ -89,9 +92,9 @@ sources:
 		c.Env = env
 		return c
 	}
-	connect := func() *mcp.ClientSession {
+	connect := func(args ...string) *mcp.ClientSession {
 		t.Helper()
-		cmd := command("serve")
+		cmd := command(args...)
 		cmd.Stderr = os.Stderr
 		client := mcp.NewClient(&mcp.Implementation{Name: "release-test"}, nil)
 		session, err := client.Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
@@ -127,15 +130,15 @@ sources:
 		return nil
 	}
 
-	session := connect()
+	session := connect("serve", "stdio")
 	waitRevision(session, "north", start)
 	tools, err := session.ListTools(ctx, nil)
 	if err != nil || len(tools.Tools) != 2 {
 		t.Fatalf("ListTools() = %+v, %v", tools, err)
 	}
-	search := func() *mcp.CallToolResult {
+	search := func(s *mcp.ClientSession) *mcp.CallToolResult {
 		t.Helper()
-		r, err := session.CallTool(ctx, &mcp.CallToolParams{
+		r, err := s.CallTool(ctx, &mcp.CallToolParams{
 			Name: "search", Arguments: map[string]string{"scope": "north", "query": "vehicle"},
 		})
 		if err != nil {
@@ -143,7 +146,7 @@ sources:
 		}
 		return r
 	}
-	result := search()
+	result := search(session)
 	if result.IsError {
 		t.Fatalf("search failed: %+v", result)
 	}
@@ -161,7 +164,7 @@ sources:
 
 	offline.Store(true)
 	northNext := north("north edit", map[string]string{"shared.md": okf("north update"), "related.md": ""})
-	if result := search(); !result.IsError {
+	if result := search(session); !result.IsError {
 		t.Fatal("search succeeded with offline embeddings")
 	}
 	if out, err := command("sync", "north").CombinedOutput(); err == nil {
@@ -186,11 +189,59 @@ sources:
 	if err := session.Close(); err != nil {
 		t.Fatal(err)
 	}
-	restarted := connect()
+	restarted := connect("serve")
 	waitRevision(restarted, "north", northNext)
 	waitRevision(restarted, "south", southNext)
 	if out, err := command("sync", "missing").CombinedOutput(); err == nil {
 		t.Fatalf("unknown source succeeded: %s", out)
+	}
+
+	cmd := command("serve", "http")
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cmd.Process.Kill()
+		cmd.Wait()
+	}()
+	lines := bufio.NewScanner(stderr)
+	var endpoint string
+	for lines.Scan() {
+		if addr, ok := strings.CutPrefix(lines.Text(), "MCP listening at "); ok {
+			endpoint = addr
+			break
+		}
+	}
+	if endpoint == "" {
+		t.Fatalf("HTTP MCP did not start: %v", lines.Err())
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: "release-test-http"}, nil)
+	httpSession, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: endpoint}, nil)
+	if err != nil {
+		t.Fatalf("HTTP MCP connect: %v", err)
+	}
+	defer httpSession.Close()
+	waitRevision(httpSession, "north", northNext)
+	if result := search(httpSession); result.IsError {
+		t.Fatalf("HTTP MCP search failed: %+v", result)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Origin", "https://example.com")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("foreign Origin returned %d, want %d", resp.StatusCode, http.StatusForbidden)
 	}
 }
 
