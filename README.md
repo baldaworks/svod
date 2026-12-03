@@ -29,6 +29,8 @@ sources:
     root: docs
 ```
 
+Set `embeddings.passage_runes` to shorten overlapping passages for encoders with a small token window (default 1200 body runes). Titles and tags add up to one quarter of that size. A changed value triggers a full rebuild.
+
 Set the model, vector dimensions and prefixes to match your embedding provider. Use `api_key_env` for an optional bearer token and `revision` to identify a model revision when the endpoint keeps the same model name. Svod sends passages and queries to the configured embedding endpoint. Choose an endpoint authorized to receive those documents.
 
 A source accepts an HTTPS or SSH repository URL or a local Git repository path. HTTPS token authentication uses the environment variable named by `token_env`. SSH uses the local SSH agent and host verification. The default ref is `refs/heads/main`. Omit `root` to index the entire repository tree. Svod uses an embedded Go Git client.

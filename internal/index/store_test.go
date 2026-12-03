@@ -36,7 +36,7 @@ func TestSnapshotPublication(t *testing.T) {
 		{Path: "one.md", Title: "One", Body: "transport", Markdown: "old page"},
 		{Path: "two.md", Title: "Two", Body: "vehicle", Markdown: "second page"},
 	}
-	if err := store.Rebuild(ctx, first, pages, testEmbedder{}); err != nil {
+	if err := store.Rebuild(ctx, first, pages, testEmbedder{}, 1200); err != nil {
 		t.Fatal(err)
 	}
 	got, err := store.Search(ctx, "one", "model", "transport \" OR (", []float32{1, 0}, 5)
@@ -57,10 +57,10 @@ func TestSnapshotPublication(t *testing.T) {
 	next := Version{Source: "one", Revision: "new", Model: "model"}
 	changed := source.Page{Path: "one.md", Title: "Changed", Body: "vehicle", Markdown: "updated page"}
 	providerErr := errors.New("offline")
-	if err := store.Rebuild(ctx, next, []source.Page{changed}, testEmbedder{err: providerErr}); !errors.Is(err, providerErr) {
+	if err := store.Rebuild(ctx, next, []source.Page{changed}, testEmbedder{err: providerErr}, 1200); !errors.Is(err, providerErr) {
 		t.Fatalf("invalid build error: %v", err)
 	}
-	if err := store.Rebuild(ctx, next, []source.Page{changed, changed}, testEmbedder{}); err == nil {
+	if err := store.Rebuild(ctx, next, []source.Page{changed, changed}, testEmbedder{}, 1200); err == nil {
 		t.Fatal("publication unexpectedly accepted duplicate paths")
 	}
 	markdown, rev, err := store.Page(ctx, "one", "one.md")
@@ -71,7 +71,7 @@ func TestSnapshotPublication(t *testing.T) {
 	if err != nil || got.Revision != "old" || len(got.Lexical) != 1 || len(got.Semantic) != 1 {
 		t.Fatalf("failed to retain both old indexes: %+v %v", got, err)
 	}
-	if err := store.Rebuild(ctx, next, []source.Page{changed}, testEmbedder{}); err != nil {
+	if err := store.Rebuild(ctx, next, []source.Page{changed}, testEmbedder{}, 1200); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := store.Page(ctx, "one", "two.md"); !errors.Is(err, ErrPageNotFound) {
