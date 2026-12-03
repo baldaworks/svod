@@ -36,25 +36,6 @@ type Store struct {
 // New locates a scope index under dir. It does not create the database.
 func New(dir string) Store { return Store{file: filepath.Join(dir, "index.db")} }
 
-const schema = `
-CREATE TABLE IF NOT EXISTS publication (
-	singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-	source TEXT NOT NULL,
-	revision TEXT NOT NULL,
-	model TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS pages (
-	path TEXT PRIMARY KEY, title TEXT NOT NULL, markdown TEXT NOT NULL
-);
-CREATE VIRTUAL TABLE IF NOT EXISTS lexical USING fts5(
-	path UNINDEXED, title, description, tags, body
-);
-CREATE TABLE IF NOT EXISTS vectors (
-	path TEXT NOT NULL, ordinal INTEGER NOT NULL, passage TEXT NOT NULL, embedding BLOB NOT NULL,
-	PRIMARY KEY (path, ordinal)
-);
-`
-
 // Current reports the identity of the published snapshot.
 func (s Store) Current(ctx context.Context) (Version, error) {
 	db, tx, v, err := s.read(ctx, "", "")
@@ -163,10 +144,6 @@ func (s Store) publish(ctx context.Context, v Version, pages []source.Page, pass
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, schema); err != nil {
-		return fmt.Errorf("initialize index: %w", err)
-	}
-
 	if _, err := tx.ExecContext(ctx, "DELETE FROM pages; DELETE FROM lexical; DELETE FROM vectors;"); err != nil {
 		return fmt.Errorf("clear previous snapshot: %w", err)
 	}

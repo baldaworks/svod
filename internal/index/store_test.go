@@ -31,6 +31,12 @@ func TestSnapshotPublication(t *testing.T) {
 	if _, err := store.Current(ctx); !errors.Is(err, ErrNotReady) {
 		t.Fatalf("Current on new scope: %v", err)
 	}
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Current(ctx); !errors.Is(err, ErrNotReady) {
+		t.Fatalf("Current on newly migrated scope: %v", err)
+	}
 	first := Version{Source: "one", Revision: "old", Model: "model"}
 	pages := []source.Page{
 		{Path: "one.md", Title: "One", Body: "transport", Markdown: "old page"},

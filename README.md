@@ -63,6 +63,8 @@ Until the first successful sync, tools report that the scope is unready.
 
 A new Git revision rebuilds the lexical and semantic indexes for its scope. Svod publishes both indexes and the pages together. If an update fails, the last successful snapshot remains available for reading. Search requires a successful query embedding and reports provider errors. Source scopes isolate retrieval by ID. The local MCP process grants its client access to all sources in its configuration.
 
+Svod applies embedded Goose migrations to each configured SQLite index before serving and to the selected index before `svod sync <source>`. The initial migration records existing indexes in place and preserves their published pages and search data. Migration failures stop the command before it serves requests or fetches Git for that source.
+
 ## Verify
 
 ```bash
